@@ -1,3 +1,4 @@
+import json
 from django.contrib.auth import login
 from django.contrib.auth.views import LoginView, LogoutView
 from django.contrib.auth.decorators import login_required, user_passes_test
@@ -7,8 +8,11 @@ from django.contrib import messages
 from django.db.models import Q
 
 from .forms import RegisterForm, JobPostForm, CandidateSearchForm, MessageForm, ConversationForm, SavedSearchForm
-from .models import User, Conversation, Message, SavedSearch, SearchNotification
-from home.models import JobPost, Profile   # ✅ import Profile from home.models
+from .models import User, Conversation, Message, SavedSearch, SearchNotification, CandidateProfile
+from home.models import JobPost, Profile, Application   # ✅ import Profile from home.models
+
+from django.core.mail import send_mail
+from django.conf import settings
 
 
 def register(request):
@@ -63,18 +67,43 @@ def recruiter_welcome(request):
 @login_required
 @user_passes_test(is_recruiter)
 def recruiter_dashboard(request):
+    # Jobs created by this recruiter
     my_jobs = JobPost.objects.filter(created_by=request.user).order_by("-created_at")
-    
-    # Get notification count for the recruiter
+
+    # Applications for these jobs
+    applications = Application.objects.filter(job__in=my_jobs).select_related(
+        "applicant", 
+        "applicant__candidate_profile"
+    )
+
+    candidate_locations = []
+
+    for app in applications:
+        profile = getattr(app.applicant, "candidate_profile", None)
+
+        if profile and profile.latitude is not None and profile.longitude is not None:
+            candidate_locations.append({
+                "latitude": float(profile.latitude),
+                "longitude": float(profile.longitude),
+                "name": app.applicant.get_full_name() or app.applicant.username,
+                "email": app.applicant.email,
+                "job_title": app.job.title,
+            })
+
+    # Notification count
     notification_count = SearchNotification.objects.filter(
         saved_search__recruiter=request.user,
         is_read=False
     ).count()
-    
+
     return render(request, "accounts/recruiter_dashboard.html", {
         "my_jobs": my_jobs,
-        "notification_count": notification_count
+        "candidate_locations_json": json.dumps(candidate_locations),
+        "notification_count": notification_count,
+        "candidate_locations": candidate_locations,
     })
+
+
 
 
 @login_required
@@ -217,37 +246,50 @@ def start_conversation(request, candidate_id):
     candidate = get_object_or_404(User, id=candidate_id, role=User.SEEKER)
     
     # Check if conversation already exists
-    try:
-        conversation = Conversation.objects.get(recruiter=request.user, candidate=candidate)
-        return redirect("accounts:conversation_detail", conversation_id=conversation.id)
-    except Conversation.DoesNotExist:
-        pass
+    conversation = Conversation.objects.filter(
+        recruiter=request.user,
+        candidate=candidate
+    ).first()
     
-    if request.method == "POST":
-        form = ConversationForm(request.POST)
-        if form.is_valid():
-            conversation = form.save(commit=False)
-            conversation.recruiter = request.user
-            conversation.candidate = candidate
-            conversation.save()
-            
-            # If there's an initial message, create it
-            initial_content = request.POST.get('initial_message', '')
-            if initial_content.strip():
-                Message.objects.create(
-                    conversation=conversation,
-                    sender=request.user,
-                    content=initial_content
-                )
-            
-            messages.success(request, f"Conversation started with {candidate.username}")
-            return redirect("accounts:conversation_detail", conversation_id=conversation.id)
-    else:
-        form = ConversationForm()
+    if conversation is None:
+        # Create new conversation
+        conversation = Conversation.objects.create(
+            recruiter=request.user,
+            candidate=candidate,
+            subject=f"Regarding your application"
+        )
     
-    return render(request, "accounts/start_conversation.html", {
-        "form": form,
-        "candidate": candidate
+    return redirect('accounts:conversation_detail', conversation_id=conversation.id)
+
+
+def candidate_map(request):
+    """View for displaying a map of all candidate locations"""
+    if not request.user.is_authenticated or request.user.role != User.RECRUITER:
+        return redirect('accounts:login')
+
+    # Get all candidates with location data
+    candidates = CandidateProfile.objects.exclude(
+        Q(latitude__isnull=True) | Q(longitude__isnull=True)
+    ).select_related('user')
+    
+    # Prepare data for the map
+    candidate_locations = []
+    for candidate in candidates:
+        candidate_locations.append({
+            'latitude': float(candidate.latitude),
+            'longitude': float(candidate.longitude),
+            'name': candidate.user.get_full_name() or candidate.user.username,
+            'email': candidate.user.email,
+            'headline': candidate.headline or 'No headline',
+            'location': candidate.location or 'Location not specified'
+        })
+    
+    # Convert to JSON and escape JS
+    candidate_locations_json = json.dumps(candidate_locations)
+    
+    return render(request, 'accounts/candidate_map.html', {
+        'candidate_locations_json': candidate_locations_json,
+        'candidate_count': len(candidate_locations)
     })
 
 
@@ -398,3 +440,99 @@ def job_candidate_recommendations(request, job_id):
         "candidate_scores": candidate_scores,
         "job_skills": job_skills
     })
+
+@login_required
+@user_passes_test(is_recruiter)
+def job_pipeline(request, job_id):
+    job = get_object_or_404(JobPost, id=job_id)
+    applications = job.applications.select_related("applicant").order_by("status", "applied_at")
+
+    stages = [choice[0] for choice in Application.STATUS_CHOICES]
+
+    # Group by stage
+    pipeline_columns = []
+    for value, label in Application.STATUS_CHOICES:
+        pipeline_columns.append({
+            "value": value,
+            "label": label,
+            "applications": [a for a in applications if a.status == value],
+        })
+
+        context = {
+            "job": job,
+            "pipeline_columns": pipeline_columns,
+        }
+    return render(request, "accounts/job_pipeline.html", context)
+
+@login_required
+@user_passes_test(is_recruiter)
+def update_application_stage(request):
+    try:
+        data = json.loads(request.body)
+        app_id = data["application_id"]
+        new_stage = data["new_stage"]
+        new_position = int(data.get("new_position", 0))
+    except (KeyError, ValueError, json.JSONDecodeError):
+        return JsonResponse({"error": "Invalid payload"}, status=400)
+
+    app = get_object_or_404(Application, id=app_id)
+
+    # Optional: ensure recruiter owns this job
+    if hasattr(app.job, "recruiter") and app.job.recruiter != request.user:
+        return JsonResponse({"error": "Forbidden"}, status=403)
+
+    app.status= new_status
+    app.sort_order = new_position
+    app.save()
+
+    return JsonResponse({"ok": True})
+
+@login_required
+@user_passes_test(is_recruiter)
+def email_applicant(request, applicant_id):
+    # Only recruiters can email applicants
+    if getattr(request.user, "role", None) != "recruiter":
+        messages.error(request, "You do not have permission to email applicants.")
+        return redirect("accounts:recruiter_dashboard")
+
+    applicant = get_object_or_404(User, id=applicant_id)
+
+    if not applicant.email:
+        messages.error(request, "This applicant does not have an email address.")
+        return redirect("accounts:recruiter_dashboard")
+
+    if request.method == "POST":
+        subject = request.POST.get("subject", "").strip()
+        body = request.POST.get("body", "").strip()
+
+        if not subject or not body:
+            messages.error(request, "Subject and message are required.")
+            return render(
+                request,
+                "accounts/email_applicant.html",
+                {"applicant": applicant, "subject": subject, "body": body},
+            )
+
+        full_message = (
+            f"Hi {applicant.first_name or applicant.username},\n\n"
+            f"{body}\n\n"
+            f"Best,\n{request.user.get_full_name() or request.user.username}\n"
+        )
+
+        send_mail(
+            subject=subject,
+            message=full_message,
+            from_email=getattr(settings, "DEFAULT_FROM_EMAIL", None),
+            recipient_list=[applicant.email],
+            fail_silently=False,
+        )
+
+        messages.success(request, f"Email sent to {applicant.email}.")
+        return redirect("accounts:recruiter_dashboard")
+
+    # GET: show compose form
+    return render(
+        request,
+        "accounts/email_applicant.html",
+        {"applicant": applicant},
+    )

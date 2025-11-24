@@ -57,12 +57,69 @@ class JobPost(models.Model):
         on_delete=models.CASCADE,
         related_name="job_posts",
     )
+    class Meta:
+        verbose_name = "Job Post"
+        verbose_name_plural = "Job Posts"
+        ordering = ['-created_at']
 
     created_at = models.DateTimeField(auto_now_add=True)
     approved = models.BooleanField(default=True)
+    def save(self, *args, **kwargs):
+        """
+        Overrides the save method to perform geocoding before saving if 
+        the location field has been set or changed.
+        """
+        # Check if the instance is being created or if the location has changed
+        if not self.pk or self._is_location_changed():
+            self._geocode_location()
+
+        super().save(*args, **kwargs)
+
+    def _is_location_changed(self):
+        """Helper to check if the location field has changed."""
+        try:
+            # Fetch the old instance from the database
+            old_instance = JobPost.objects.get(pk=self.pk)
+            # Only geocode if the location string is different
+            return old_instance.location != self.location
+        except JobPost.DoesNotExist:
+            return True # New instance
+
+    def _geocode_location(self):
+        """Use Nominatim to convert the address into coordinates."""
+        if not self.location:
+            self.latitude = None
+            self.longitude = None
+            return
+
+        try:
+            # Geopy requires a unique user_agent string
+            geolocator = Nominatim(user_agent="job-board-app-geocoder")
+            # Set a timeout for the external API call
+            location_obj = geolocator.geocode(self.location, timeout=10)
+            
+            if location_obj:
+                self.latitude = location_obj.latitude
+                self.longitude = location_obj.longitude
+            else:
+                self.latitude = None
+                self.longitude = None
+                print(f"Warning: Could not geocode address: {self.location}")
+
+        except (GeocoderTimedOut, GeocoderServiceError) as e:
+            print(f"Error during geocoding for '{self.location}': {e}")
+            self.latitude = None
+            self.longitude = None
 
     def __str__(self):
         return self.title
+
+class PipelineStage(models.Model):
+    name = models.CharField(max_length=100)
+    order = models.PositiveIntegerField(default=0)
+    
+    def __str__(self):
+        return self.name
 
 class Application(models.Model):
     APPLIED = "applied"
