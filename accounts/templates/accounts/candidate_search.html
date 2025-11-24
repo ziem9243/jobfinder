@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Candidate Search</title>
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+</head>
+<body class="bg-light">
+<div class="container py-4">
+  <div class="d-flex justify-content-between align-items-center mb-3">
+    <h1 class="mb-0">Search Candidates</h1>
+    <a class="btn btn-outline-secondary" href="{% url 'accounts:recruiter_dashboard' %}">Back</a>
+  </div>
+
+  <!-- Search Form -->
+  <div class="card shadow-sm mb-4">
+    <div class="card-body">
+      <form method="get" class="row g-3">
+        <div class="col-md-5">
+          <label class="form-label">Skills</label>
+          {{ form.skills }}
+          <small class="text-muted d-block">Hold Cmd/Ctrl to select multiple.</small>
+        </div>
+        <div class="col-md-3">
+          <label class="form-label">Location contains</label>
+          {{ form.location_contains }}
+        </div>
+        <div class="col-md-4">
+          <label class="form-label">Projects/Experience contains</label>
+          {{ form.projects_contains }}
+        </div>
+        <div class="col-12 text-end">
+          <button class="btn btn-primary">Search</button>
+          <a class="btn btn-outline-secondary" href="{% url 'accounts:candidate_search' %}">Reset</a>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Results -->
+  {% if results %}
+    <div class="row row-cols-1 row-cols-md-2 g-3">
+      {% for p in results %}
+      <div class="col">
+        <div class="card h-100 shadow-sm">
+          <div class="card-body">
+            <!-- Username & Headline -->
+            <h5 class="card-title mb-1">{{ p.user.username }}</h5>
+            {% if p.show_headline %}
+              <p class="text-muted mb-1"><em>{{ p.headline|default:"No headline" }}</em></p>
+            {% endif %}
+
+            <!-- Location -->
+            {% if p.show_location %}
+              <div class="text-muted mb-2">{{ p.location|default:"No location" }}</div>
+            {% endif %}
+
+            <!-- Skills -->
+            {% if p.show_skills and p.skills.all %}
+              <div class="mb-2">
+                {% for s in p.skills.all %}
+                  <span class="badge text-bg-light border">{{ s.name }}</span>
+                {% endfor %}
+              </div>
+            {% endif %}
+
+            <!-- Education -->
+            {% if p.show_education and p.education %}
+              <p><strong>Education:</strong> {{ p.education|truncatechars:120 }}</p>
+            {% endif %}
+
+            <!-- Work Experience -->
+            {% if p.show_work_experience and p.work_experience %}
+              <p><strong>Experience:</strong> {{ p.work_experience|truncatechars:160 }}</p>
+            {% endif %}
+
+            <!-- Links -->
+            {% if p.show_links and p.links %}
+              <p><strong>Links:</strong> {{ p.links|linebreaksbr }}</p>
+            {% endif %}
+            
+            <!-- Message Button -->
+            <div class="mt-3">
+              <a href="{% url 'accounts:start_conversation' p.user.id %}" class="btn btn-success btn-sm">
+                Message {{ p.user.username }}
+              </a>
+            </div>
+          </div>
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+  {% elif request.GET %}
+    <p class="text-muted">No candidates matched your filters.</p>
+  {% endif %}
+</div>
+</body>
+</html>

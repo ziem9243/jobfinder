@@ -1,0 +1,369 @@
+{% load static %}
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Job Search</title>
+  <!-- Bootstrap -->
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+  <!-- Leaflet CSS -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css"/>
+  <style>
+    #main-map {
+      height: 500px;
+      width: 100%;
+      background: #e0e0e0;
+  }
+  </style>
+</head>
+<body class="bg-light">
+
+<div class="container py-4">
+
+  <!-- Top bar: auth + role-specific -->
+  <div class="d-flex justify-content-end align-items-center gap-2 my-3">
+    {% if user.is_authenticated %}
+      <span class="me-2">Hi, {{ user.username }} ({{ user.get_role_display }})</span>
+
+      {% if user.role == 'recruiter' %}
+        <a class="btn btn-outline-primary btn-sm" href="{% url 'accounts:recruiter_dashboard' %}">Recruiter</a>
+      {% elif user.role == 'seeker' %}
+        <a class="btn btn-outline-warning btn-sm" href="{% url 'home:job_recommendations' %}">Recommendations</a>
+        <a class="btn btn-outline-primary btn-sm" href="{% url 'home:my_applications' %}">My Applications</a>
+        <a class="btn btn-outline-success btn-sm" href="{% url 'home:profile' %}">My Profile</a>
+        <a class="btn btn-outline-info btn-sm" href="{% url 'accounts:conversation_list' %}">Messages</a>
+      {% endif %}
+
+      <form method="post" action="{% url 'accounts:logout' %}" class="d-inline">
+        {% csrf_token %}
+        <button type="submit" class="btn btn-sm btn-outline-secondary">Logout</button>
+      </form>
+    {% else %}
+      <a class="btn btn-sm btn-primary" href="{% url 'accounts:login' %}">Login</a>
+      <a class="btn btn-sm btn-outline-primary" href="{% url 'accounts:register' %}">Register</a>
+    {% endif %}
+  </div>
+
+  <h1 class="mb-4 text-center">Job Search</h1>
+
+  <!-- Search Form -->
+  <div class="card shadow-sm mb-4">
+    <div class="card-body">
+      <form method="get" class="row g-3">
+        <!-- Title -->
+        <div class="col-md-4">
+          <label for="title" class="form-label">Job Title</label>
+          <input type="text" id="title" class="form-control" name="title" value="{{ request.GET.title }}">
+        </div>
+
+        <!-- Skills -->
+        <div class="col-md-4">
+          <label for="skills" class="form-label">Skills</label>
+          <select name="skills" id="skills" class="form-select" multiple>
+            {% for skill in all_skills %}
+              <option value="{{ skill.id }}"
+                {% if skill.id|stringformat:"s" in selected_skills %}selected{% endif %}>
+                {{ skill.name }}
+              </option>
+            {% endfor %}
+          </select>
+          <small class="text-muted">Hold Cmd/Ctrl to select multiple.</small>
+        </div>
+
+        <!-- Location -->
+        <div class="col-md-4">
+          <label for="location" class="form-label">Location</label>
+          <input type="text" id="location" class="form-control" name="location" value="{{ request.GET.location }}">
+        </div>
+
+        <!-- Min Salary -->
+        <div class="col-md-3">
+          <label for="min_salary" class="form-label">Min Salary</label>
+          <input type="number" id="min_salary" class="form-control" name="min_salary" step="0.01"
+                 value="{{ request.GET.min_salary }}">
+        </div>
+
+        <!-- Max Salary -->
+        <div class="col-md-3">
+          <label for="max_salary" class="form-label">Max Salary</label>
+          <input type="number" id="max_salary" class="form-control" name="max_salary" step="0.01"
+                 value="{{ request.GET.max_salary }}">
+        </div>
+
+        <!-- Remote -->
+        <div class="col-md-3">
+          <label for="remote" class="form-label">Remote/On-site</label>
+          <select name="remote" id="remote" class="form-select">
+            <option value="">Any</option>
+            <option value="remote" {% if request.GET.remote == "remote" %}selected{% endif %}>Remote</option>
+            <option value="onsite" {% if request.GET.remote == "onsite" %}selected{% endif %}>On-site</option>
+          </select>
+        </div>
+
+        <!-- Visa -->
+        <div class="col-md-3">
+          <label for="visa" class="form-label">Visa Sponsorship</label>
+          <select name="visa" id="visa" class="form-select">
+            <option value="">Any</option>
+            <option value="yes" {% if request.GET.visa == "yes" %}selected{% endif %}>Yes</option>
+            <option value="no" {% if request.GET.visa == "no" %}selected{% endif %}>No</option>
+          </select>
+        </div>
+
+        <!-- Distance -->
+        <div class="col-md-4">
+          <label for="distance" class="form-label">
+            Distance Limit (miles) <span class="text-muted">(Optional)</span>
+          </label>
+          <div class="input-group">
+            <input type="number" id="distance" name="distance" class="form-control"
+                   value="{{ distance }}" placeholder="Leave blank for no limit" min="1">
+            {% if distance %}
+              <button type="button" class="btn btn-outline-secondary" onclick="clearDistance()" title="Clear distance filter">
+                <i class="fas fa-times"></i>
+              </button>
+            {% endif %}
+          </div>
+          <input type="hidden" id="lat" name="lat" value="{{ user_lat|default_if_none:'' }}">
+          <input type="hidden" id="lon" name="lon" value="{{ user_lon|default_if_none:'' }}">
+          <small class="text-muted">
+            <i class="fas fa-info-circle me-1"></i>
+            Leave empty to show all jobs regardless of distance. Remote jobs always show.
+          </small>
+        </div>
+
+        <!-- View Mode -->
+        <div class="col-md-4">
+          <label for="view" class="form-label">View Mode</label>
+          <select name="view" id="view" class="form-select">
+            <option value="list" {% if view_mode == "list" %}selected{% endif %}>List View</option>
+            <option value="map" {% if view_mode == "map" %}selected{% endif %}>Map View</option>
+          </select>
+        </div>
+
+        <!-- Buttons -->
+        <div class="col-12 text-end">
+          <button type="submit" class="btn btn-primary">Search</button>
+          <a href="{% url 'home:index' %}" class="btn btn-secondary">Reset</a>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Results -->
+  {% if view_mode == "list" %}
+    <!-- LIST VIEW -->
+    <div class="d-flex justify-content-between align-items-center mb-3">
+      <h2 class="mb-0">Results</h2>
+      {% if distance_filtering_active %}
+        <div class="badge bg-info">
+          <i class="fas fa-map-marker-alt me-1"></i>
+          Showing jobs within {{ active_distance_filter }} miles
+          {% if user_lat and user_lon %}
+            <small class="ms-1">(+ remote jobs)</small>
+          {% endif %}
+        </div>
+      {% elif user_lat and user_lon %}
+        <div class="badge bg-secondary">
+          <i class="fas fa-globe me-1"></i>
+          Showing all jobs (no distance limit)
+        </div>
+      {% endif %}
+    </div>
+
+    <div class="row">
+      {% for job in jobs %}
+        <div class="col-md-6 mb-4">
+          <div class="card h-100 shadow-sm">
+            <div class="card-body">
+              <h5 class="card-title">{{ job.title }}</h5>
+              <p class="card-text">{{ job.description|truncatewords:25 }}</p>
+              <ul class="list-unstyled small text-muted mb-2">
+                <li><strong>Skills:</strong>
+                  {% for skill in job.skills.all %}
+                    <span class="badge text-bg-secondary">{{ skill.name }}</span>
+                  {% empty %}
+                    <span class="text-muted">None</span>
+                  {% endfor %}
+                </li>
+                <li><strong>Location:</strong> {{ job.location|default:"—" }}</li>
+                <li><strong>Salary:</strong>
+                  {% if job.min_salary or job.max_salary %}
+                    ${{ job.min_salary|default:"0" }} – ${{ job.max_salary|default:"0" }}
+                  {% else %}—{% endif %}
+                </li>
+                <li><strong>Remote:</strong> {{ job.remote|yesno:"Yes,No" }}</li>
+                <li><strong>Visa Sponsorship:</strong> {{ job.visa_sponsorship|yesno:"Yes,No" }}</li>
+                {% if job.distance_km %}
+                  <li><strong>Distance:</strong>
+                    {{ job.distance_km|floatformat:1 }} km 
+                    {% if job.distance_miles %}({{ job.distance_miles|floatformat:1 }} miles){% endif %}
+                    {% if user_commute_radius and job.distance_miles and job.distance_miles <= user_commute_radius %}
+                      <span class="badge bg-success ms-1">Within your {{ user_commute_radius }} mile radius</span>
+                    {% endif %}
+                  </li>
+                {% endif %}
+              </ul>
+
+              <!-- Apply button -->
+              <button type="button" class="btn btn-success btn-sm" data-bs-toggle="modal" data-bs-target="#applyModal{{ job.id }}">
+                Apply
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Modal -->
+        <div class="modal fade" id="applyModal{{ job.id }}" tabindex="-1" aria-hidden="true">
+          <div class="modal-dialog">
+            <div class="modal-content">
+              <form method="post" action="{% url 'home:apply_job' job.id %}">
+                {% csrf_token %}
+                <div class="modal-header">
+                  <h5 class="modal-title">Apply to {{ job.title }}</h5>
+                  <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                </div>
+                <div class="modal-body">
+                  <div class="mb-3">
+                    <label for="note{{ job.id }}" class="form-label">Personal Note</label>
+                    <textarea class="form-control" id="note{{ job.id }}" name="note" rows="3"
+                              placeholder="Write a tailored message..."></textarea>
+                  </div>
+                </div>
+                <div class="modal-footer">
+                  <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
+                  <button type="submit" class="btn btn-success">Apply</button>
+                </div>
+              </form>
+            </div>
+          </div>
+        </div>
+      {% empty %}
+        <p class="text-muted">No jobs found.</p>
+      {% endfor %}
+    </div>
+
+  {% else %}
+    <!-- MAP VIEW -->
+    <h2 class="mb-3">Map Results</h2>
+    <div id="main-map" style="height: 500px;"></div>
+  {% endif %}
+
+</div>
+
+<!-- Bootstrap JS -->
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+<!-- Leaflet JS -->
+<script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
+
+// llaalalalalalalal
+
+{# Global Apply Modal (used by map popups) #}
+<div class="modal fade" id="mapApplyModal" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog">
+    <div class="modal-content">
+      <form id="mapApplyForm" method="post">
+        {% csrf_token %}
+        <div class="modal-header">
+          <h5 class="modal-title" id="mapApplyTitle">Apply</h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+        </div>
+        <div class="modal-body">
+          <div class="mb-3">
+            <label for="map-note" class="form-label">Personal Note</label>
+            <textarea class="form-control" id="map-note" name="note" rows="3"
+                      placeholder="Write a tailored message..."></textarea>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
+          <button type="submit" class="btn btn-success">Apply</button>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+
+//
+
+<script>
+  // Make available to map.js
+  window.openApplyModal = function (jobTitle, applyUrl) {
+    const modalEl = document.getElementById("mapApplyModal");
+    if (!modalEl) return;
+
+    const titleEl = document.getElementById("mapApplyTitle");
+    const formEl = document.getElementById("mapApplyForm");
+    const noteEl = document.getElementById("map-note");
+
+    if (titleEl) {
+      titleEl.textContent = "Apply to " + jobTitle;
+    }
+    if (formEl && applyUrl) {
+      formEl.action = applyUrl;
+    }
+    if (noteEl) {
+      noteEl.value = "";
+    }
+
+    const modal = new bootstrap.Modal(modalEl);
+    modal.show();
+  };
+</script>
+
+// alalalaalalalal 
+
+<script>
+  // Function to clear distance filter
+  function clearDistance() {
+    document.getElementById("distance").value = "";
+    document.querySelector("form").submit();
+  }
+
+  document.addEventListener("DOMContentLoaded", function() {
+    const form = document.querySelector("form");
+
+    // Try to fill lat/lon from browser if empty
+    if (navigator.geolocation && !document.getElementById("lat").value && !document.getElementById("lon").value) {
+      navigator.geolocation.getCurrentPosition(function(pos) {
+        document.getElementById("lat").value = pos.coords.latitude;
+        document.getElementById("lon").value = pos.coords.longitude;
+      });
+    }
+
+    // On submit, if distance is set but lat/lon are empty, ask for location first
+    form.addEventListener("submit", function(e) {
+      const distance = document.getElementById("distance").value;
+      const lat = document.getElementById("lat").value;
+      const lon = document.getElementById("lon").value;
+
+      if (distance && (!lat || !lon) && navigator.geolocation) {
+        e.preventDefault();
+        navigator.geolocation.getCurrentPosition(function(pos) {
+          document.getElementById("lat").value = pos.coords.latitude;
+          document.getElementById("lon").value = pos.coords.longitude;
+          form.submit();
+        });
+      }
+    });
+  });
+</script>
+
+{% if view_mode == "map" %}
+  {# Dump jobs as JSON into a safe script tag #}
+  {{ jobs_for_map|json_script:"jobs-data" }}
+  <script>
+    // Prepare map data for map.js
+    window.MAP_DATA = {
+      // user's starting location (may be empty string if unknown)
+      startLat: "{{ user_lat|default_if_none:'' }}",
+      startLon: "{{ user_lon|default_if_none:'' }}",
+      hasUserLocation: {% if user_lat and user_lon %}true{% else %}false{% endif %},
+      jobs: JSON.parse(document.getElementById("jobs-data").textContent)
+    };
+  </script>
+{% endif %}
+
+<script src="{% static 'js/map.js' %}"></script>
+
+</body>
+</html>
