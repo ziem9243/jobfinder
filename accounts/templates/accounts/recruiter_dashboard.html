@@ -47,6 +47,9 @@
       </a>
 
       <a class="btn btn-outline-success" href="{% url 'accounts:conversation_list' %}">Messages</a>
+      <a class="btn btn-outline-info" href="{% url 'accounts:candidate_map' %}">
+        <i class="fas fa-map-marked-alt"></i> Candidate Map
+      </a>
 
       <form method="post" action="{% url 'accounts:logout' %}" class="d-inline">
         {% csrf_token %}

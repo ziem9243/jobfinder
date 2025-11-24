@@ -1,3 +1,4 @@
+import json
 from django.contrib.auth import login
 from django.contrib.auth.views import LoginView, LogoutView
 from django.contrib.auth.decorators import login_required, user_passes_test
@@ -7,7 +8,7 @@ from django.contrib import messages
 from django.db.models import Q
 
 from .forms import RegisterForm, JobPostForm, CandidateSearchForm, MessageForm, ConversationForm, SavedSearchForm
-from .models import User, Conversation, Message, SavedSearch, SearchNotification
+from .models import User, Conversation, Message, SavedSearch, SearchNotification, CandidateProfile
 from home.models import JobPost, Profile, Application   # ✅ import Profile from home.models
 
 from django.core.mail import send_mail
@@ -97,6 +98,7 @@ def recruiter_dashboard(request):
 
     return render(request, "accounts/recruiter_dashboard.html", {
         "my_jobs": my_jobs,
+        "candidate_locations_json": json.dumps(candidate_locations),
         "notification_count": notification_count,
         "candidate_locations": candidate_locations,
     })
@@ -244,37 +246,50 @@ def start_conversation(request, candidate_id):
     candidate = get_object_or_404(User, id=candidate_id, role=User.SEEKER)
     
     # Check if conversation already exists
-    try:
-        conversation = Conversation.objects.get(recruiter=request.user, candidate=candidate)
-        return redirect("accounts:conversation_detail", conversation_id=conversation.id)
-    except Conversation.DoesNotExist:
-        pass
+    conversation = Conversation.objects.filter(
+        recruiter=request.user,
+        candidate=candidate
+    ).first()
     
-    if request.method == "POST":
-        form = ConversationForm(request.POST)
-        if form.is_valid():
-            conversation = form.save(commit=False)
-            conversation.recruiter = request.user
-            conversation.candidate = candidate
-            conversation.save()
-            
-            # If there's an initial message, create it
-            initial_content = request.POST.get('initial_message', '')
-            if initial_content.strip():
-                Message.objects.create(
-                    conversation=conversation,
-                    sender=request.user,
-                    content=initial_content
-                )
-            
-            messages.success(request, f"Conversation started with {candidate.username}")
-            return redirect("accounts:conversation_detail", conversation_id=conversation.id)
-    else:
-        form = ConversationForm()
+    if conversation is None:
+        # Create new conversation
+        conversation = Conversation.objects.create(
+            recruiter=request.user,
+            candidate=candidate,
+            subject=f"Regarding your application"
+        )
     
-    return render(request, "accounts/start_conversation.html", {
-        "form": form,
-        "candidate": candidate
+    return redirect('accounts:conversation_detail', conversation_id=conversation.id)
+
+
+def candidate_map(request):
+    """View for displaying a map of all candidate locations"""
+    if not request.user.is_authenticated or request.user.role != User.RECRUITER:
+        return redirect('accounts:login')
+
+    # Get all candidates with location data
+    candidates = CandidateProfile.objects.exclude(
+        Q(latitude__isnull=True) | Q(longitude__isnull=True)
+    ).select_related('user')
+    
+    # Prepare data for the map
+    candidate_locations = []
+    for candidate in candidates:
+        candidate_locations.append({
+            'latitude': float(candidate.latitude),
+            'longitude': float(candidate.longitude),
+            'name': candidate.user.get_full_name() or candidate.user.username,
+            'email': candidate.user.email,
+            'headline': candidate.headline or 'No headline',
+            'location': candidate.location or 'Location not specified'
+        })
+    
+    # Convert to JSON and escape JS
+    candidate_locations_json = json.dumps(candidate_locations)
+    
+    return render(request, 'accounts/candidate_map.html', {
+        'candidate_locations_json': candidate_locations_json,
+        'candidate_count': len(candidate_locations)
     })
 
 

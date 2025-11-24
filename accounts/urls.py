@@ -5,7 +5,7 @@ from .views import (
     conversation_list, conversation_detail, start_conversation,
     saved_searches, create_saved_search, edit_saved_search, delete_saved_search,
     saved_search_results, notifications, job_candidate_recommendations,
-    job_pipeline, update_application_stage, email_applicant,
+    job_pipeline, update_application_stage, email_applicant, candidate_map,
 )
 app_name = "accounts"
 
@@ -42,6 +42,7 @@ urlpatterns = [
     path("recruiter/applications/update-stage/", update_application_stage, name="update_application_stage"),
 
     path("candidates/<int:applicant_id>/email/", email_applicant, name="email_applicant"),
+    path("candidates/map/", candidate_map, name="candidate_map"),
 
 ]
 
