@@ -114,6 +114,25 @@ class JobPostAdmin(admin.ModelAdmin):
     list_filter = ("remote", "visa_sponsorship", "skills", "approved", "created_at")
     filter_horizontal = ("skills",)
     actions = [export_jobs_with_applications]
+    # Customizing the form layout
+    fieldsets = (
+        (None, {
+            'fields': ('title', 'description', 'skills', 'created_by'),
+        }),
+        ('Location & Compensation Details', {
+            # 'location' is the input field used for geocoding
+            'fields': ('location', 'remote', 'min_salary', 'max_salary', 'visa_sponsorship'),
+        }),
+        ('Geocoded Coordinates (System Generated)', {
+            # These fields are read-only and calculated in the model's save method
+            'fields': ('latitude', 'longitude'),
+            'classes': ('collapse',), # Makes this section collapsible
+        }),
+        ('Moderation & Status', {
+            'fields': ('approved',),
+        }),
+    )
+
 
 @admin.register(Skill)
 class SkillAdmin(admin.ModelAdmin):
